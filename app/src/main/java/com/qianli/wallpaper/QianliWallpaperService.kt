@@ -135,6 +135,7 @@ class QianliWallpaperService : WallpaperService() {
 
                     Intent.ACTION_TIME_TICK -> {
                         // Keep live 24h sky & 4x2 Song widget clock synchronized every minute
+                        if (isVisibleNow) EnvRepository.refreshIfStale(applicationContext)
                         val fresh = EnvRepository.load(applicationContext)
                         renderer.updateEnv(fresh)
                         maybeNotifyColors(force = false)

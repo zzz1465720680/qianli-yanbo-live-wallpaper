@@ -39,7 +39,8 @@ uniform vec4  uMidCrop;          // centre.xy, span.zw from PortraitMotion
 uniform vec2  uGyro;             // smoothed (-1..1, -1..1)
 
 // 4D environment uniforms
-uniform float uHourNorm;         // 0.0..24.0
+uniform float uPigment;          // material strength only; never a screen-wide filter
+uniform float uDayArc;           // sunrise..sunset from the selected city, clamped
 uniform float uSolarElev;        // -1.0 (midnight) .. 0.0 (horizon) .. +1.0 (noon)
 uniform float uDawnDusk;         // 0.0..1.0 peak around sunrise/sunset
 uniform float uNightFactor;      // 0.0 (day) .. 1.0 (deep night)
@@ -50,7 +51,8 @@ uniform float uTempNorm;         // 0.0 (-5C cold) .. 0.5 (16C mild) .. 1.0 (38C
 
 // Weather weights (smoothly blended 0..1)
 uniform float uCloudCover;       // 0..1
-uniform float uFogWeight;        // 0..1
+uniform float uFogWeight;        // WMO-reported fog only
+uniform float uValleyMist;       // 0..1 inferred moisture, never a replacement weather code
 uniform float uRainWeight;       // 0..1
 uniform float uThunderWeight;    // 0..1
 uniform float uSnowWeight;       // 0..1
@@ -77,14 +79,33 @@ float seasonWeight(float phase, float center) {
     return (1.0 - smoothstep(0.15, 1.15, d));
 }
 
-void evalSkyPalette(out vec3 zenith, out vec3 midSky, out vec3 horizon, out vec3 sunColor) {
-    vec3 dayZenith  = vec3(0.66, 0.77, 0.79);
-    vec3 dayMid     = vec3(0.84, 0.87, 0.84);
-    vec3 dayHorizon = vec3(0.94, 0.91, 0.84);
+// Work on the existing paint, before weather/light, not a final-frame saturation filter.
+// Paper, white water and the dark outlines do not receive the mineral glaze. The two
+// colour axes follow the original blue rims, green washes and lower ochre strata.
+vec3 rockPigment(vec3 c, float stone, float grain) {
+    float y = dot(c, vec3(0.24, 0.67, 0.09));
+    float body = smoothstep(0.17, 0.45, y) * (1.0 - smoothstep(0.68, 0.886, y));
+    float cool = smoothstep(-0.043, 0.051, c.g - c.r + 0.12 * (c.b - c.r));
+    float blue = smoothstep(-0.087, 0.018, c.b - c.g);
+    float warm = smoothstep(0.036, 0.138, c.r - c.g);
+    float glaze = body * stone * (0.97 + grain * 0.18);
+    vec3 greenPigment = vec3(-0.235, 0.029, -0.063);
+    vec3 bluePigment  = vec3(-0.254,-0.033,  0.138);
+    vec3 colour = mix(greenPigment, bluePigment, blue);
+    vec3 ochre = vec3(0.085, -0.014, -0.093);
+    c += (colour * cool + ochre * warm) * glaze;
+    c += (grain * 0.036 + (y - 0.54) * 0.105) * glaze;
+    return max(c, vec3(0.018));
+}
 
-    vec3 duskZenith  = vec3(0.28, 0.36, 0.48);
-    vec3 duskMid     = vec3(0.76, 0.56, 0.46);
-    vec3 duskHorizon = vec3(0.95, 0.74, 0.52);
+void evalSkyPalette(out vec3 zenith, out vec3 midSky, out vec3 horizon, out vec3 sunColor) {
+    vec3 dayZenith  = vec3(0.462, 0.689, 0.778);
+    vec3 dayMid     = vec3(0.817, 0.881, 0.844);
+    vec3 dayHorizon = vec3(0.990, 0.903, 0.735);
+
+    vec3 duskZenith  = vec3(0.216, 0.346, 0.505);
+    vec3 duskMid     = vec3(0.874, 0.624, 0.443);
+    vec3 duskHorizon = vec3(1.0, 0.738, 0.432);
 
     vec3 nightZenith  = vec3(0.032, 0.064, 0.115);
     vec3 nightMid     = vec3(0.124, 0.215, 0.29);
@@ -237,19 +258,21 @@ void main() {
                         mix(0.349, 0.263 + 0.015 * pageArc, uUnlockProgress));
     float moonVis = smoothstep(0.62, 0.94, uNightFactor) * smoothstep(0.12, 0.94, celestialClear) * (1.0 - uCloudCover * 0.62);
     float moonlight = uMoonLevel * smoothstep(0.28, 1.0, uNightFactor);
+    float dayArc = uDayArc;
+    float sunX = mix(0.76, 0.24, dayArc) - (uScrollPos - 0.5) * 0.11 - uGyro.x * 0.006;
+    float sunVis = (1.0 - smoothstep(0.12, 0.62, uNightFactor))
+        * smoothstep(0.12, 0.94, celestialClear) * (1.0 - uCloudCover * 0.60);
     if (celestialClear > 0.02) {
         vec2 skyUv = vec2(uv.x, topY);
-        float dayArc = clamp((uHourNorm - 6.0) / 12.0, 0.0, 1.0);
         float elevation = sin(dayArc * 3.14159);
         float sunHomeY = mix(0.271 - 0.012 * elevation, 0.278, pageArc);
-        vec2 sunPos = vec2(mix(0.76, 0.24, dayArc) - (uScrollPos - 0.5) * 0.11 - uGyro.x * 0.006,
+        vec2 sunPos = vec2(sunX,
                            mix(0.37 - 0.046 * elevation, sunHomeY, uUnlockProgress));
-        float sunVis = (1.0 - smoothstep(0.12, 0.62, uNightFactor)) * smoothstep(0.12, 0.94, celestialClear) * (1.0 - uCloudCover * 0.60);
         float rSun = length((skyUv - sunPos) * vec2(viewAspect, 1.0));
         float sunHalo = exp(-rSun * 6.2) * 0.32 + exp(-rSun * 17.0) * 0.30;
         sky = mix(sky, mix(vec3(1.0, 0.97, 0.87), sunColor, uDawnDusk), sunHalo * sunVis);
         float sunDisc = 1.0 - smoothstep(0.019, 0.022, rSun);
-        sky = mix(sky, vec3(1.0, 0.979, 0.897) - vec3(0.0, 0.074, 0.14) * uDawnDusk, sunDisc * sunVis);
+        sky = mix(sky, vec3(1.05, 1.026, 0.865) - vec3(0.0, 0.12, 0.26) * uDawnDusk, sunDisc * sunVis);
 
         float rMoon = length((skyUv - moonPos) * vec2(viewAspect, 1.0));
         vec3 silk = vec3(0.955, 0.934, 0.839);
@@ -302,9 +325,9 @@ void main() {
     vec3 col = sky;
 
     // Shared 4D scene lighting tint
-    vec3 dayLight   = vec3(1.00, 1.00, 0.98);
-    vec3 duskLight  = vec3(1.08, 0.83, 0.69);
-    vec3 nightLight = vec3(0.257, 0.395, 0.51);
+    vec3 dayLight   = vec3(1.00, 1.00, 1.005);
+    vec3 duskLight  = vec3(1.045, 0.860, 0.797);
+    vec3 nightLight = vec3(0.251, 0.405, 0.560);
 
     vec3 sceneLight = mix(dayLight, nightLight, uNightFactor);
     sceneLight = mix(sceneLight, duskLight, uDawnDusk * 0.72);
@@ -330,10 +353,11 @@ void main() {
                       0.5 + (uMidCrop.y - 0.5) * 0.65 + (topY - 0.5) * uMidCrop.w);
     vec4 farSample = texture(uFarTex, farUv);
     if (farSample.a > 0.005) {
-        vec3 farRgb = farSample.rgb * sceneLight;
+        float farInk = smoothstep(0.012, 0.110, farSample.g - farSample.r);
+        vec3 farRgb = (farSample.rgb + vec3(-0.128, -0.030, 0.054) * farInk * (0.45 + 0.55 * uPigment) * (1.0 - 0.25 * uNightFactor)) * sceneLight;
         farRgb += vec3(0.035, 0.056, 0.070) * moonlight * farSample.g;
         farRgb += sunColor * uDawnDusk * 0.14 * (1.0 - farSample.r * 0.3);
-        float farHaze = clamp(0.28 + uFogWeight * 0.42 + rainEnv * 0.34 + coldF * 0.12, 0.0, 0.86);
+        float farHaze = clamp(0.115 + uFogWeight * 0.42 + rainEnv * 0.28 + uValleyMist * 0.19, 0.0, 0.86);
         farRgb = mix(farRgb, skyHorizon, farHaze);
         farRgb += vec3(0.35, 0.45, 0.65) * uLightning * 0.28 * (1.0 - farSample.a * 0.5);
         col = mix(col, farRgb, farSample.a);
@@ -348,7 +372,7 @@ void main() {
     float mistPattern = smoothstep(0.25, 0.85, nMist1 * 0.6 + nMist2 * 0.4);
     float valleyBand = smoothstep(0.26, 0.48, topY) * (1.0 - smoothstep(0.52, 0.76, topY));
     float unlockMistBoost = sin(uUnlockProgress * 3.14159) * 0.18;
-    float mistDensity = clamp(0.16 + uFogWeight * 0.52 + rainEnv * 0.28 + coldF * 0.16 + unlockMistBoost, 0.0, 0.80);
+    float mistDensity = clamp(0.06 + uFogWeight * 0.45 + rainEnv * 0.21 + uValleyMist * 0.36 + unlockMistBoost, 0.0, 0.80);
     vec3 mistColor = mix(skyHorizon, vec3(0.90, 0.92, 0.89), 0.30 * (1.0 - uNightFactor));
     mistColor = mix(mistColor, vec3(0.61, 0.73, 0.77), 0.32 * moonlight);
     col = mix(col, mistColor, mistPattern * valleyBand * mistDensity);
@@ -376,9 +400,37 @@ void main() {
     float snowMask    = envMask.g;
     float waterMask   = envMask.b;
 
+    // The same shaft of light crosses the hills and breaks up on the water.
+    // Low-frequency cloud shadow moves independently of the pigment fixed to the scroll.
+    float sunOffset = (uv.x - sunX) * viewAspect;
+    float shaft = exp(-sunOffset * sunOffset * 26.0);
+    float shade = smoothstep(0.33, 0.77, nCloud) * (0.22 + uCloudCover * 0.48);
+    float keyLight = sunVis * (1.0 - shade);
+    float lowSun = 1.0 - smoothstep(0.0, 0.88, uSolarElev);
     if (midSample.a > 0.005) {
         vec3 midRgb = midSample.rgb;
         float reflectedLight = 0.0;
+        float dryLand = 1.0 - smoothstep(0.06, 0.75, waterMask);
+        float land = dryLand * (1.0 - 0.83 * foliageMask);
+        float mineral = uPigment * mix(0.67, 1.0, smoothstep(0.53, 0.69, midUv.y));
+        float grain = sampleNoise(midUv * vec2(22.0, 20.0)).r - 0.5;
+        midRgb = rockPigment(midRgb, land * mineral * (1.0 - 0.36 * uNightFactor - 0.07 * rainEnv), grain);
+        // Read the large brush marks from the existing mip chain. Broad strokes, not a
+        // per-screen emboss or a sharpening outline; the facing direction changes at noon.
+        vec2 brush = vec2(mix(0.007, -0.007, dayArc), -0.0045);
+        vec4 litSide = textureLod(uMidTex, midUv + brush, 4.0);
+        vec4 darkSide = textureLod(uMidTex, midUv - brush, 4.0);
+        vec3 inkY = vec3(0.24, 0.67, 0.09);
+        float aspectLight = clamp(dot(litSide.rgb - darkSide.rgb, inkY) * 2.8, -0.7, 0.7);
+        float relief = litSide.a * darkSide.a * aspectLight;
+        float baseY = dot(midSample.rgb, inkY);
+        float face = smoothstep(0.135, 0.53, baseY) * (1.0 - smoothstep(0.74, 0.94, baseY));
+        float exposure = keyLight * (relief * 0.215 + (shaft - 0.49) * 0.112 - shade * 0.09);
+        vec3 gold = mix(vec3(1.0, 0.89, 0.606), vec3(1.0, 0.603, 0.255), lowSun);
+        midRgb += mix(vec3(0.88, 0.88, 0.675), gold, smoothstep(-0.06, 0.06, exposure))
+            * exposure * face * dryLand;
+        // The untouched warm paper between the mountains is the brightest material.
+        midRgb += gold * keyLight * shaft * smoothstep(0.76, 0.92, baseY) * 0.058 * dryLand;
 
         // --- A. 4-Season Foliage Transformation (R mask) ---
         if (foliageMask > 0.02) {
@@ -444,7 +496,18 @@ void main() {
             waterSample *= mix(1.0, 0.88, rainEnv);
             float fresnel = (1.0 - smoothstep(0.55, 0.95, topY)) * 0.28 + 0.10;
             vec3 waterRefl = mix(skyHorizon, skyMid, 0.30);
-            vec3 shimmerWater = mix(waterSample, waterRefl, fresnel * 0.52);
+            // A silvery path through celadon water. Leave paper highlights, hull and
+            // inked banks untouched; the same moving wave noise cuts up the reflection.
+            float openWater = smoothstep(0.44, 0.95, waterMask);
+            float depth = smoothstep(0.739, 0.944, midUv.y);
+            float glaze = smoothstep(0.18, 0.49, waterSample.g)
+                * (1.0 - smoothstep(0.61, 0.83, waterSample.r)) * openWater;
+            waterSample += vec3(-0.139, -0.001, 0.040) * uPigment * glaze * (0.6 + 0.4 * depth);
+            vec3 shimmerWater = mix(waterSample, waterRefl, fresnel * 0.46);
+            float sunPath = sunOffset + 0.064 * (wNoise1.r - 0.50);
+            float glints = smoothstep(0.47, 0.78, wNoise2.g + 0.18 * sin(midUv.y * 1890.0 + wNoise1.g * 8.0));
+            shimmerWater += gold * keyLight * openWater * exp(-sunPath * sunPath * 148.0)
+                * (0.037 + glints * strokes * 0.24) * (1.0 + 0.64 * lowSun);
             vec3 rippleInkCol = mix(vec3(0.80, 0.86, 0.87), vec3(0.54, 0.66, 0.78), uNightFactor);
             shimmerWater += rippleInkCol * (tapRingGlow + rainRingGlow);
             midRgb = mix(midRgb, shimmerWater, waterMask * 0.92);
@@ -482,7 +545,7 @@ void main() {
         }
         midRgb += sunColor * uDawnDusk * 0.09 * (0.4 + 0.6 * snowMask) * (1.0 - waterMask * 0.5);
 
-        float midFog = clamp(uFogWeight * 0.36 + rainEnv * 0.20, 0.0, 0.54) * (1.0 - smoothstep(0.26, 0.86, topY));
+        float midFog = clamp(uFogWeight * 0.28 + rainEnv * 0.15 + uValleyMist * 0.27, 0.0, 0.54) * (1.0 - smoothstep(0.26, 0.86, topY));
         midRgb = mix(midRgb, mistColor, midFog);
 
         midRgb += vec3(0.82, 0.90, 0.91) * reflectedLight;
@@ -492,7 +555,7 @@ void main() {
     }
 
     // Subtle foreground low-river mist veil
-    float lowMistAmt = clamp(uFogWeight * 0.34 + coldF * 0.14 + rainEnv * 0.13, 0.0, 0.46);
+    float lowMistAmt = clamp(uFogWeight * 0.23 + uValleyMist * 0.14 + rainEnv * 0.08, 0.0, 0.46);
     if (lowMistAmt > 0.02) {
         float nLow = sampleNoise(vec2(uv.x * 1.1 - mistDrift * 1.4, topY * 2.4 + 0.7)).r;
         float lowBand = smoothstep(0.58, 0.78, topY) * (1.0 - smoothstep(0.82, 0.98, topY));
@@ -539,7 +602,7 @@ void main() {
     // PASS 4: HOME SCREEN ICON-LEGIBILITY SCRIM + SUBTLE SONG VIGNETTE + OLED DITHER
     // =========================================================================
     float iconBand = smoothstep(0.03, 0.12, topY) * (1.0 - smoothstep(0.76, 0.92, topY));
-    float scrimAmt = uHomeScrim * uUnlockProgress * iconBand * (1.0 - 0.55 * smoothstep(0.30, 0.58, topY));
+    float scrimAmt = uHomeScrim * uUnlockProgress * iconBand * (1.0 - 0.70 * smoothstep(0.30, 0.58, topY));
     if (scrimAmt > 0.001) {
         vec3 scrimTint = mix(vec3(0.93, 0.91, 0.86), vec3(0.05, 0.08, 0.12), uNightFactor);
         col = mix(col, scrimTint, scrimAmt);

@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.util.Log
+import com.qianli.wallpaper.data.Atmosphere
 import com.qianli.wallpaper.data.EnvRepository
 import com.qianli.wallpaper.data.EnvState
 import com.qianli.wallpaper.data.InteractionSettings
@@ -61,7 +62,7 @@ class ScrollSceneRenderer(private val context: Context) : GLSurfaceView.Renderer
     private var uUnlockProgress = -1
     private var uMidCrop = -1
     private var uGyro = -1
-    private var uHourNorm = -1
+    private var uDayArc = -1
     private var uSolarElev = -1
     private var uDawnDusk = -1
     private var uNightFactor = -1
@@ -72,6 +73,8 @@ class ScrollSceneRenderer(private val context: Context) : GLSurfaceView.Renderer
     private var uTempNorm = -1
     private var uCloudCover = -1
     private var uFogWeight = -1
+    private var uValleyMist = -1
+    private var uPigment = -1
     private var uRainWeight = -1
     private var uThunderWeight = -1
     private var uSnowWeight = -1
@@ -111,6 +114,13 @@ class ScrollSceneRenderer(private val context: Context) : GLSurfaceView.Renderer
     private var curTempNorm = 0.55f
     private var curCloud = 0.22f
     private var curFog = 0f
+    private var curMist = 0f
+    private var curPigment = 0.90f
+    private var clockState: EnvState? = null
+    private var clockSecond = Long.MIN_VALUE
+    private var cityHour = 10f
+    private var deviceHour = 10f
+    private var desiredSeason = 0f
     private var curRain = 0f
     private var curThunder = 0f
     private var curSnow = 0f
@@ -245,7 +255,7 @@ class ScrollSceneRenderer(private val context: Context) : GLSurfaceView.Renderer
         uUnlockProgress = GLES30.glGetUniformLocation(sceneProgram, "uUnlockProgress")
         uMidCrop = GLES30.glGetUniformLocation(sceneProgram, "uMidCrop")
         uGyro = GLES30.glGetUniformLocation(sceneProgram, "uGyro")
-        uHourNorm = GLES30.glGetUniformLocation(sceneProgram, "uHourNorm")
+        uDayArc = GLES30.glGetUniformLocation(sceneProgram, "uDayArc")
         uSolarElev = GLES30.glGetUniformLocation(sceneProgram, "uSolarElev")
         uDawnDusk = GLES30.glGetUniformLocation(sceneProgram, "uDawnDusk")
         uNightFactor = GLES30.glGetUniformLocation(sceneProgram, "uNightFactor")
@@ -255,6 +265,8 @@ class ScrollSceneRenderer(private val context: Context) : GLSurfaceView.Renderer
         uTempNorm = GLES30.glGetUniformLocation(sceneProgram, "uTempNorm")
         uCloudCover = GLES30.glGetUniformLocation(sceneProgram, "uCloudCover")
         uFogWeight = GLES30.glGetUniformLocation(sceneProgram, "uFogWeight")
+        uValleyMist = GLES30.glGetUniformLocation(sceneProgram, "uValleyMist")
+        uPigment = GLES30.glGetUniformLocation(sceneProgram, "uPigment")
         uRainWeight = GLES30.glGetUniformLocation(sceneProgram, "uRainWeight")
         uThunderWeight = GLES30.glGetUniformLocation(sceneProgram, "uThunderWeight")
         uSnowWeight = GLES30.glGetUniformLocation(sceneProgram, "uSnowWeight")
@@ -347,7 +359,7 @@ class ScrollSceneRenderer(private val context: Context) : GLSurfaceView.Renderer
         GLES30.glUniform4f(uMidCrop, crop.x, crop.y, crop.width, crop.height)
         GLES30.glUniform2f(uGyro, curGyroX, curGyroY)
 
-        GLES30.glUniform1f(uHourNorm, curHour)
+        GLES30.glUniform1f(uDayArc, env.solarArc(curHour))
         GLES30.glUniform1f(uSolarElev, solarElev)
         GLES30.glUniform1f(uDawnDusk, dawnDusk)
         GLES30.glUniform1f(uNightFactor, nightFactor)
@@ -358,6 +370,8 @@ class ScrollSceneRenderer(private val context: Context) : GLSurfaceView.Renderer
 
         GLES30.glUniform1f(uCloudCover, curCloud)
         GLES30.glUniform1f(uFogWeight, curFog)
+        GLES30.glUniform1f(uValleyMist, curMist)
+        GLES30.glUniform1f(uPigment, curPigment)
         GLES30.glUniform1f(uRainWeight, curRain)
         GLES30.glUniform1f(uThunderWeight, curThunder)
         GLES30.glUniform1f(uSnowWeight, curSnow)
@@ -438,6 +452,25 @@ class ScrollSceneRenderer(private val context: Context) : GLSurfaceView.Renderer
         GLES30.glDrawArraysInstanced(GLES30.GL_TRIANGLE_STRIP, 0, 4, count)
     }
 
+    // Avoid creating Calendars at frame rate. Live lighting uses the selected city's local
+    // time, while bedtime lock/silence and the actual clock must follow the device.
+    private fun updateClock(env: EnvState) {
+        val now = System.currentTimeMillis()
+        if (env === clockState && (env.isPreviewMode || now / 1000 == clockSecond)) return
+        clockState = env
+        clockSecond = now / 1000
+        cityHour = if (env.isPreviewMode) env.hourFloat else
+            EnvRepository.currentHourFloat(Atmosphere.localCalendar(env.weatherZoneId, now))
+        deviceHour = if (env.weatherZoneId == null) cityHour else EnvRepository.currentHourFloat()
+        desiredSeason = EnvRepository.computeSeasonPhase(env)
+    }
+
+    private fun pigment(level: Int): Float = when (level) {
+        0 -> 0.42f
+        2 -> 1.10f
+        else -> 0.90f
+    }
+
     private fun stepSimulation(dt: Float) {
         val env = targetEnv
         val kFast = 1f - exp(-dt * 12f)
@@ -457,10 +490,13 @@ class ScrollSceneRenderer(private val context: Context) : GLSurfaceView.Renderer
         curGyroY += (gyT - curGyroY) * (1f - exp(-dt * 7.5f))
 
         // 4D environment smooth blending (live clock updates hour continuously)
-        val desiredHour = if (env.isPreviewMode) env.hourFloat else EnvRepository.currentHourFloat()
-        quiet = if (settings.nightMooring && !env.isPreviewMode) NightPlan.quiet(desiredHour) else 0f
-        curHour = lerpAngle24(curHour, desiredHour, kMed)
-        curSeasonPhase += (EnvRepository.computeSeasonPhase(env) - curSeasonPhase) * kEnv
+        updateClock(env)
+        quiet = if (settings.nightMooring && !env.isPreviewMode) NightPlan.quiet(deviceHour) else 0f
+        curHour = lerpAngle24(curHour, cityHour, kMed)
+        val seasonDelta = (desiredSeason - curSeasonPhase + 6f) % 4f - 2f
+        curSeasonPhase = (curSeasonPhase + seasonDelta * kEnv + 4f) % 4f
+        curMist += (Atmosphere.mist(env, curHour) - curMist) * kEnv
+        curPigment += (pigment(settings.pigmentLevel) - curPigment) * kMed
         val desiredTemp = ((env.temperatureC + 5f) / 43f).coerceIn(0f, 1f)
         curTempNorm += (desiredTemp - curTempNorm) * kEnv
 
@@ -501,8 +537,11 @@ class ScrollSceneRenderer(private val context: Context) : GLSurfaceView.Renderer
     }
 
     private fun snapEnvImmediately(env: EnvState) {
-        curHour = if (env.isPreviewMode) env.hourFloat else EnvRepository.currentHourFloat()
-        curSeasonPhase = EnvRepository.computeSeasonPhase(env)
+        updateClock(env)
+        curHour = cityHour
+        curSeasonPhase = desiredSeason
+        curMist = Atmosphere.mist(env, curHour)
+        curPigment = pigment(settings.pigmentLevel)
         curTempNorm = ((env.temperatureC + 5f) / 43f).coerceIn(0f, 1f)
         curCloud = env.cloudCover
         val w = env.weatherType

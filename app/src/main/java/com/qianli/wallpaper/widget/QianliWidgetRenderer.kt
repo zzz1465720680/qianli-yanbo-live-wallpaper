@@ -134,9 +134,15 @@ object QianliWidgetRenderer {
         val lunarStr = LunarCalendarUtil.formatLunarOnly(calendar)
         val city = state.cityName.ifBlank { "福州" }
         val shortWeather = LunarCalendarUtil.shortWeatherLabel(state.weatherType, isNight)
-        val cityWeatherStr = "$city · $shortWeather"
+        val weatherText = when {
+            state.isPreviewMode -> "试景 · $shortWeather"
+            !state.hasWeather -> "待同步"
+            state.isOldReading() -> "上次 · $shortWeather"
+            else -> shortWeather
+        }
+        val cityWeatherStr = "$city · $weatherText"
         val verse = if (nightMooring) NightPlan.caption(calendar.get(Calendar.HOUR_OF_DAY) * 60 + calendar.get(Calendar.MINUTE)) else null
-        val poemStr = verse ?: LunarCalendarUtil.poeticCaption(state.weatherType, isNight, state.temperatureC, state.season)
+        val poemStr = verse ?: if (!state.hasWeather) "静候天时" else LunarCalendarUtil.poeticCaption(state.weatherType, isNight, state.temperatureC, state.season)
         val solarTerm = state.solarTerm.ifBlank { LunarCalendarUtil.getSolarTerm(calendar) }
 
         // =========================================================================
@@ -218,7 +224,7 @@ object QianliWidgetRenderer {
         // 3. RIGHT ZONE (PLACE + WEATHER + FLAT SOLAR-TERM SEAL)
         // =========================================================================
         val tempInt = state.temperatureC.roundToInt()
-        val tempStr = tempInt.toString()
+        val tempStr = if (state.hasWeather) tempInt.toString() else "—"
         val tempBaseSize = 112f
         val tempPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             typeface = resolveSerifSemiBold()
@@ -234,7 +240,7 @@ object QianliWidgetRenderer {
         val iconSize = (tempCapH * 1.24f).coerceIn(82f, 102f)
         val iconX = 658f
         val iconY = midY - iconSize * 0.5f
-        InkWeatherIconDrawer.draw(
+        if (state.hasWeather) InkWeatherIconDrawer.draw(
             canvas = canvas,
             bounds = RectF(iconX, iconY, iconX + iconSize, iconY + iconSize),
             weatherType = state.weatherType,
@@ -257,7 +263,7 @@ object QianliWidgetRenderer {
             strokeWidth = 3.0f
             color = c100
         }
-        canvas.drawCircle(degX, degY, degRadius, degPaint)
+        if (state.hasWeather) canvas.drawCircle(degX, degY, degRadius, degPaint)
 
         // Location has the full weather column even for longer city names.
         val cityWeatherPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
@@ -272,7 +278,14 @@ object QianliWidgetRenderer {
         if (cwW > maxRightW) {
             cityWeatherPaint.textSize = (cityWeatherPaint.textSize * (maxRightW / cwW)).coerceAtLeast(24f)
         }
-        canvas.drawText(cityWeatherStr, iconX, primaryRow, cityWeatherPaint)
+        // Keep the weather and its source visible even for long international city names.
+        val place = if (cityWeatherPaint.measureText(cityWeatherStr) <= maxRightW) cityWeatherStr else {
+            val suffix = "… · $weatherText"
+            val room = (maxRightW - cityWeatherPaint.measureText(suffix)).coerceAtLeast(0f)
+            val n = cityWeatherPaint.breakText(city, true, room, null)
+            city.take(n).trimEnd { it.isHighSurrogate() } + suffix
+        }
+        canvas.drawText(place, iconX, primaryRow, cityWeatherPaint)
 
         // Four-character caption and solar-term seal
         val poemPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
@@ -356,6 +369,12 @@ object QianliWidgetRenderer {
         val isNight = state.isNight
         val shortW = LunarCalendarUtil.shortWeatherLabel(state.weatherType, isNight)
         val term = state.solarTerm.ifBlank { LunarCalendarUtil.getSolarTerm(calendar) }
-        return "$hh:$mm，$dateLunar，$city $shortW ${state.temperatureC.roundToInt()}度，节气$term"
+        if (!state.hasWeather) return "$hh:$mm，$dateLunar，$city 天气待同步，节气$term"
+        val source = when {
+            state.isPreviewMode -> "试景，"
+            state.isOldReading() -> "上次记录，"
+            else -> ""
+        }
+        return "$source$hh:$mm，$dateLunar，$city $shortW ${state.temperatureC.roundToInt()}度，节气$term"
     }
 }

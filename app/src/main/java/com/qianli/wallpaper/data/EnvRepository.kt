@@ -16,23 +16,21 @@ import java.net.URLEncoder
 import java.util.Calendar
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
 
 object EnvRepository {
     private const val TAG = "QianliEnvRepo"
-    private const val PREFS_NAME = "qianli_env_prefs"
     private const val SETTINGS_PREFS = "qianli_settings_prefs"
 
     const val ACTION_ENV_UPDATED = "com.qianli.wallpaper.ACTION_ENV_UPDATED"
     const val ACTION_SETTINGS_UPDATED = "com.qianli.wallpaper.ACTION_SETTINGS_UPDATED"
 
-    private const val DEFAULT_CITY = "福州"
-    private const val DEFAULT_LAT = 26.0745
-    private const val DEFAULT_LON = 119.2965
-
-    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val searchExecutor = Executors.newSingleThreadExecutor()
+    private val forecastExecutor = Executors.newFixedThreadPool(2)
+    private val requests = ForecastRequests()
+    private const val RETRY_MS = 5L * 60_000L
+    private var lastAttempt: EnvState? = null
+    private var lastAttemptAt = 0L
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val isFetching = AtomicBoolean(false)
 
     interface Listener {
         fun onEnvChanged(state: EnvState)
@@ -132,100 +130,30 @@ object EnvRepository {
                 Season.WINTER -> 3.35f
             }
         }
-        val cal = Calendar.getInstance()
+        val cal = Atmosphere.localCalendar(state.weatherZoneId)
         val doy = cal.get(Calendar.DAY_OF_YEAR) // 1..366
         // 立春 ~ day 35 -> phase 0.0
-        val shifted = ((doy - 35 + 365) % 365) / 365.0f * 4.0f
+        val days = cal.getActualMaximum(Calendar.DAY_OF_YEAR)
+        val shifted = ((doy - 35 + days) % days) / days.toFloat() * 4.0f
         return shifted.coerceIn(0.0f, 3.999f)
     }
 
     @JvmStatic
-    fun load(context: Context): EnvState {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val isPreview = prefs.getBoolean("is_preview", false)
-        val city = prefs.getString("city_name", DEFAULT_CITY) ?: DEFAULT_CITY
-        val lat = java.lang.Double.longBitsToDouble(
-            prefs.getLong("lat_bits", java.lang.Double.doubleToRawLongBits(DEFAULT_LAT))
-        )
-        val lon = java.lang.Double.longBitsToDouble(
-            prefs.getLong("lon_bits", java.lang.Double.doubleToRawLongBits(DEFAULT_LON))
-        )
-        val weatherName = prefs.getString("weather_type", WeatherType.CLEAR.name) ?: WeatherType.CLEAR.name
-        val weather = runCatching { WeatherType.valueOf(weatherName) }.getOrDefault(WeatherType.CLEAR)
-        val tempC = prefs.getFloat("temp_c", 20.0f)
-        val cloud = prefs.getFloat("cloud_cover", defaultCloudFor(weather))
-        val wind = prefs.getFloat("wind_kmh", 8.0f)
-        val sunrise = prefs.getFloat("sunrise_h", 6.2f)
-        val sunset = prefs.getFloat("sunset_h", 18.2f)
-        val humidity = prefs.getFloat("humidity", 65.0f)
-        val updated = prefs.getLong("last_updated", 0L)
+    fun load(context: Context): EnvState = EnvironmentCache.read(context)
 
-        val (liveTerm, liveSeason) = currentSolarTermAndSeason()
-        val season = if (isPreview) {
-            val sName = prefs.getString("season", liveSeason.name) ?: liveSeason.name
-            runCatching { Season.valueOf(sName) }.getOrDefault(liveSeason)
-        } else {
-            liveSeason
-        }
-        val solarTerm = if (isPreview) {
-            when (season) {
-                Season.SPRING -> "清明"
-                Season.SUMMER -> "芒种"
-                Season.AUTUMN -> "秋分"
-                Season.WINTER -> "大雪"
-            }
-        } else {
-            liveTerm
-        }
-        val hourFloat = if (isPreview) {
-            prefs.getFloat("preview_hour", currentHourFloat())
-        } else {
-            currentHourFloat()
-        }
-
-        return EnvState(
-            cityName = city,
-            latitude = lat,
-            longitude = lon,
-            hourFloat = hourFloat,
-            weatherType = weather,
-            temperatureC = tempC,
-            season = season,
-            solarTerm = solarTerm,
-            isPreviewMode = isPreview,
-            lastUpdatedMillis = updated,
-            cloudCover = cloud,
-            windSpeedKmh = wind,
-            sunriseHour = sunrise,
-            sunsetHour = sunset,
-            humidity = humidity
+    fun preview(context: Context, state: EnvState) {
+        val trial = state.copy(
+            isPreviewMode = true, lastUpdatedMillis = 0L, solarTerm = state.season.previewTerm
         )
+        EnvironmentCache.storePreview(context, trial)
+        dispatchEnvChanged(context.applicationContext, trial)
     }
 
-    fun save(context: Context, state: EnvState, notify: Boolean = true) {
-        val appCtx = context.applicationContext
-        val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit()
-            .putBoolean("is_preview", state.isPreviewMode)
-            .putString("city_name", state.cityName)
-            .putLong("lat_bits", java.lang.Double.doubleToRawLongBits(state.latitude))
-            .putLong("lon_bits", java.lang.Double.doubleToRawLongBits(state.longitude))
-            .putFloat("preview_hour", state.hourFloat)
-            .putString("weather_type", state.weatherType.name)
-            .putFloat("temp_c", state.temperatureC)
-            .putString("season", state.season.name)
-            .putString("solar_term", state.solarTerm)
-            .putLong("last_updated", state.lastUpdatedMillis)
-            .putFloat("cloud_cover", state.cloudCover)
-            .putFloat("wind_kmh", state.windSpeedKmh)
-            .putFloat("sunrise_h", state.sunriseHour)
-            .putFloat("sunset_h", state.sunsetHour)
-            .putFloat("humidity", state.humidity)
-            .apply()
-
-        if (notify) {
-            dispatchEnvChanged(appCtx, state)
-        }
+    fun useLive(context: Context) {
+        val live = EnvironmentCache.read(context, liveOnly = true)
+        EnvironmentCache.storeLive(context, live, activate = true)
+        dispatchEnvChanged(context.applicationContext, live)
+        requestImmediateRefresh(context)
     }
 
     fun loadSettings(context: Context): InteractionSettings {
@@ -239,7 +167,8 @@ object EnvRepository {
             detectedScrollMode = p.getString("scroll_mode_telemetry", "待检测") ?: "待检测",
             lockClockAutoTintEnabled = p.getBoolean("lock_clock_auto_tint", true),
             moonLevel = p.getInt("moon_level", 60).coerceIn(0, 100),
-            nightMooring = p.getBoolean("night_mooring", false)
+            nightMooring = p.getBoolean("night_mooring", false),
+            pigmentLevel = p.getInt("pigment_level", 1).coerceIn(0, 2)
         )
     }
 
@@ -255,6 +184,7 @@ object EnvRepository {
             .putBoolean("lock_clock_auto_tint", settings.lockClockAutoTintEnabled)
             .putInt("moon_level", settings.moonLevel.coerceIn(0, 100))
             .putBoolean("night_mooring", settings.nightMooring)
+            .putInt("pigment_level", settings.pigmentLevel.coerceIn(0, 2))
             .apply()
 
         for (l in listeners) {
@@ -272,15 +202,16 @@ object EnvRepository {
     }
 
     fun selectCity(context: Context, city: CityOption, onComplete: ((EnvState?) -> Unit)? = null) {
-        val current = load(context)
-        val updated = current.copy(
-            cityName = city.name,
-            latitude = city.latitude,
-            longitude = city.longitude,
-            isPreviewMode = false,
-            lastUpdatedMillis = 0L
+        val current = EnvironmentCache.read(context, liveOnly = true)
+        val (term, season) = currentSolarTermAndSeason()
+        val fresh = EnvState(
+            cityName = city.name, latitude = city.latitude, longitude = city.longitude,
+            hourFloat = currentHourFloat(), season = season, solarTerm = term
         )
-        save(context, updated, notify = true)
+        // A location with no observation is not the previous city's weather.
+        val selected = if (current.sameCity(fresh)) current else fresh
+        EnvironmentCache.storeLive(context, selected, activate = true)
+        dispatchEnvChanged(context.applicationContext, selected)
         requestImmediateRefresh(context, onComplete)
     }
 
@@ -291,41 +222,32 @@ object EnvRepository {
 
     fun requestImmediateRefresh(context: Context, onComplete: ((EnvState?) -> Unit)?) {
         val appCtx = context.applicationContext
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { requestImmediateRefresh(appCtx, onComplete) }
+            return
+        }
         if (!isNetworkAvailable(appCtx)) {
-            Log.d(TAG, "No active network; skipping Open-Meteo fetch")
             onComplete?.let { cb -> mainHandler.post { cb(null) } }
             return
         }
-        if (!isFetching.compareAndSet(false, true)) {
-            return
-        }
-        ioExecutor.execute {
-            try {
-                val base = load(appCtx)
-                val fetched = fetchOpenMeteo(base)
-                if (fetched != null) {
-                    // Always store latest weather data; keep preview mode if user enabled it mid-flight
-                    val latest = load(appCtx)
-                    val merged = if (latest.isPreviewMode) {
-                        // Only update cached live fields without breaking user's active preview slider
-                        latest.copy(
-                            lastUpdatedMillis = fetched.lastUpdatedMillis,
-                            sunriseHour = fetched.sunriseHour,
-                            sunsetHour = fetched.sunsetHour
-                        )
-                    } else {
-                        fetched
-                    }
-                    save(appCtx, merged, notify = true)
-                    onComplete?.let { cb -> mainHandler.post { cb(merged) } }
-                } else {
-                    onComplete?.let { cb -> mainHandler.post { cb(null) } }
+        val base = EnvironmentCache.read(appCtx, liveOnly = true)
+        val ticket = requests.begin(base, onComplete) ?: return
+        lastAttempt = base
+        lastAttemptAt = android.os.SystemClock.elapsedRealtime()
+        forecastExecutor.execute {
+            val fetched = try {
+                if (requests.isActive(ticket)) fetchOpenMeteo(base) else null
+            } catch (error: Exception) {
+                Log.w(TAG, "Unable to refresh weather: " + error.javaClass.simpleName)
+                null
+            }
+            // City selection, preview changes and acceptance are serialised on the main thread.
+            mainHandler.post {
+                val latest = load(appCtx)
+                requests.finish(ticket, latest, fetched) { result ->
+                    EnvironmentCache.storeLive(appCtx, result, activate = false)
+                    if (!latest.isPreviewMode) dispatchEnvChanged(appCtx, result)
                 }
-            } catch (t: Throwable) {
-                Log.w(TAG, "Weather refresh failed: ${t.message}")
-                onComplete?.let { cb -> mainHandler.post { cb(null) } }
-            } finally {
-                isFetching.set(false)
             }
         }
     }
@@ -334,9 +256,10 @@ object EnvRepository {
         val state = load(context)
         if (state.isPreviewMode) return
         val age = System.currentTimeMillis() - state.lastUpdatedMillis
-        if (state.lastUpdatedMillis == 0L || age > maxAgeMs) {
-            requestImmediateRefresh(context)
-        }
+        if (state.lastUpdatedMillis > 0L && age in 0..maxAgeMs) return
+        if (lastAttempt?.sameCity(state) == true &&
+            android.os.SystemClock.elapsedRealtime() - lastAttemptAt in 0 until RETRY_MS) return
+        requestImmediateRefresh(context)
     }
 
     fun searchCities(query: String, onResult: (List<CityOption>) -> Unit) {
@@ -353,7 +276,7 @@ object EnvRepository {
             onResult(localMatches)
             return
         }
-        ioExecutor.execute {
+        searchExecutor.execute {
             val remote = fetchGeocodingCities(trimmed)
             val combined = LinkedHashMap<String, CityOption>()
             for (c in localMatches) combined["${c.name}_${c.province}"] = c
@@ -367,44 +290,10 @@ object EnvRepository {
         val urlStr =
             "https://api.open-meteo.com/v1/forecast" +
                 "?latitude=${base.latitude}&longitude=${base.longitude}" +
-                "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,cloud_cover,wind_speed_10m,is_day" +
+                "&current=temperature_2m,relative_humidity_2m,visibility,weather_code,cloud_cover,wind_speed_10m" +
                 "&daily=sunrise,sunset&timezone=auto&forecast_days=1"
         val body = httpGet(urlStr) ?: return null
-        val root = JSONObject(body)
-        val cur = root.optJSONObject("current") ?: return null
-
-        val temp = cur.optDouble("temperature_2m", base.temperatureC.toDouble()).toFloat()
-        val humidity = cur.optDouble("relative_humidity_2m", 65.0).toFloat()
-        val wmo = cur.optInt("weather_code", 0)
-        val cloud = (cur.optDouble("cloud_cover", 25.0) / 100.0).toFloat().coerceIn(0f, 1f)
-        val wind = cur.optDouble("wind_speed_10m", 8.0).toFloat().coerceAtLeast(0f)
-
-        var sunrise = base.sunriseHour
-        var sunset = base.sunsetHour
-        val daily = root.optJSONObject("daily")
-        if (daily != null) {
-            daily.optJSONArray("sunrise")?.optString(0)?.let { parseIsoHour(it)?.let { h -> sunrise = h } }
-            daily.optJSONArray("sunset")?.optString(0)?.let { parseIsoHour(it)?.let { h -> sunset = h } }
-        }
-
-        val weatherType = mapWmoToWeather(wmo)
-        val (term, season) = currentSolarTermAndSeason()
-        Log.i(TAG, "Open-Meteo [${base.cityName}]: ${temp}C, WMO=$wmo->$weatherType, cloud=$cloud, wind=$wind, sun=$sunrise..$sunset")
-
-        return base.copy(
-            hourFloat = currentHourFloat(),
-            weatherType = weatherType,
-            temperatureC = temp,
-            season = season,
-            solarTerm = term,
-            isPreviewMode = false,
-            lastUpdatedMillis = System.currentTimeMillis(),
-            cloudCover = cloud,
-            windSpeedKmh = wind,
-            sunriseHour = sunrise,
-            sunsetHour = sunset,
-            humidity = humidity
-        )
+        return Atmosphere.decode(base, body, System.currentTimeMillis())
     }
 
     private fun fetchGeocodingCities(query: String): List<CityOption> {
@@ -420,13 +309,13 @@ object EnvRepository {
                 val admin1 = obj.optString("admin1", obj.optString("country", ""))
                 val lat = obj.optDouble("latitude", Double.NaN)
                 val lon = obj.optDouble("longitude", Double.NaN)
-                if (!lat.isNaN() && !lon.isNaN()) {
+                if (lat in -90.0..90.0 && lon in -180.0..180.0) {
                     out.add(CityOption(name, admin1, lat, lon))
                 }
             }
             out
         } catch (t: Throwable) {
-            Log.w(TAG, "City search failed: ${t.message}")
+            Log.w(TAG, "City search failed: " + t.javaClass.simpleName)
             emptyList()
         }
     }
@@ -439,10 +328,10 @@ object EnvRepository {
                 connectTimeout = 8000
                 readTimeout = 8000
                 setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", "QianliWallpaper/1.0")
+                setRequestProperty("User-Agent", "QianliWallpaper/1.3")
             }
             if (conn.responseCode !in 200..299) {
-                Log.w(TAG, "HTTP ${conn.responseCode} for $urlStr")
+                Log.w(TAG, "Weather HTTP ${conn.responseCode}")
                 return null
             }
             BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
@@ -451,24 +340,14 @@ object EnvRepository {
         }
     }
 
-    private fun parseIsoHour(iso: String): Float? {
-        val tIdx = iso.indexOf('T')
-        if (tIdx < 0 || tIdx + 5 > iso.length) return null
-        val hm = iso.substring(tIdx + 1, tIdx + 6).split(':')
-        if (hm.size != 2) return null
-        val h = hm[0].toIntOrNull() ?: return null
-        val m = hm[1].toIntOrNull() ?: return null
-        return h + m / 60.0f
-    }
-
-    fun mapWmoToWeather(code: Int): WeatherType = when (code) {
+    fun mapWmoToWeather(code: Int): WeatherType? = when (code) {
         0, 1 -> WeatherType.CLEAR
         2, 3 -> WeatherType.CLOUDY
         45, 48 -> WeatherType.FOG
         51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82 -> WeatherType.RAIN
         71, 73, 75, 77, 85, 86 -> WeatherType.SNOW
         95, 96, 99 -> WeatherType.THUNDER
-        else -> WeatherType.CLOUDY
+        else -> null
     }
 
     fun defaultCloudFor(w: WeatherType): Float = when (w) {
@@ -494,13 +373,6 @@ object EnvRepository {
         val intent = Intent(ACTION_ENV_UPDATED).setPackage(appCtx.packageName)
         appCtx.sendBroadcast(intent)
         HyperOsLockClockSync.sync(appCtx, state)
-        // Invoke widget-designer's QianliWeatherWidgetProvider.updateAll(context) directly once present
-        try {
-            val cls = Class.forName("com.qianli.wallpaper.widget.QianliWeatherWidgetProvider")
-            val method = cls.getMethod("updateAll", Context::class.java)
-            method.invoke(null, appCtx)
-        } catch (_: Throwable) {
-            // Widget class not added yet during skeleton phase
-        }
+        // The manifest widget receiver already handles ACTION_ENV_UPDATED; do not draw twice.
     }
 }

@@ -16,6 +16,14 @@ enum class Season {
     WINTER
 }
 
+val Season.previewTerm: String
+    get() = when (this) {
+        Season.SPRING -> "清明"
+        Season.SUMMER -> "芒种"
+        Season.AUTUMN -> "秋分"
+        Season.WINTER -> "大雪"
+    }
+
 data class EnvState(
     val cityName: String = "福州",
     val latitude: Double = 26.0745,
@@ -31,8 +39,21 @@ data class EnvState(
     val windSpeedKmh: Float = 8.0f,
     val sunriseHour: Float = 6.2f,
     val sunsetHour: Float = 18.2f,
-    val humidity: Float = 65.0f
+    val humidity: Float? = null,       // relative humidity, percent (0 is valid)
+    val visibilityM: Float? = null,    // metres; missing is not zero visibility
+    val weatherZoneId: String? = null
 ) {
+    val hasWeather: Boolean get() = isPreviewMode || lastUpdatedMillis > 0L
+
+    fun isOldReading(now: Long = System.currentTimeMillis()): Boolean =
+        !isPreviewMode && hasWeather && (now - lastUpdatedMillis) !in 0L..45L * 60_000L
+
+    fun sameCity(other: EnvState): Boolean = cityName == other.cityName &&
+        latitude == other.latitude && longitude == other.longitude
+
+    fun solarArc(hour: Float = hourFloat): Float =
+        ((hour - sunriseHour) / (sunsetHour - sunriseHour).coerceAtLeast(0.01f)).coerceIn(0f, 1f)
+
     // Use the same solar transition for sky, widget ink and system colour hints.
     fun nightFactor(hour: Float = hourFloat): Float {
         fun ramp(start: Float, end: Float): Float {
@@ -56,7 +77,8 @@ data class InteractionSettings(
     val detectedScrollMode: String = "待检测",
     val lockClockAutoTintEnabled: Boolean = true,
     val moonLevel: Int = 60,
-    val nightMooring: Boolean = false
+    val nightMooring: Boolean = false,
+    val pigmentLevel: Int = 1 // 淡彩 / 青绿 / 重彩
 )
 
 data class CityOption(

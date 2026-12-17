@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">千里烟波 · 试色</string>
+    <string name="wallpaper_title">千里烟波 · 试色</string>
+    <string name="widget_title">千里烟波 · 试色时钟</string>
+    <bool name="standalone_proof">true</bool>
+</resources>

@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="night_admin_desc">夜泊在零点锁屏一次。只申请锁屏权限，解锁需要手机原有的密码或图案。</string>
     <string name="app_name">千里烟波</string>
     <string name="wallpaper_title">千里烟波 · 青绿水墨长卷</string>
     <string name="wallpaper_description">随四时、天象、昼夜与冷暖流转的北宋青绿山水双屏动态长卷</string>
     <string name="widget_title">千里烟波 · 宋韵时间天气</string>
+    <bool name="standalone_proof">false</bool>
 </resources>

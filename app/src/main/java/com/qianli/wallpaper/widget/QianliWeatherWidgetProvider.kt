@@ -63,7 +63,7 @@ class QianliWeatherWidgetProvider : AppWidgetProvider() {
             Intent.ACTION_TIMEZONE_CHANGED,
             Intent.ACTION_DATE_CHANGED,
             Intent.ACTION_USER_PRESENT -> {
-                if (intent.action == Intent.ACTION_USER_PRESENT) {
+                if (intent.action == Intent.ACTION_USER_PRESENT || intent.action == ACTION_WIDGET_TICK) {
                     EnvRepository.refreshIfStale(context)
                 }
                 updateAll(context)
