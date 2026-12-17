@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@android:color/transparent">
+
+    <!-- High-DPI frameless Song-colophon bitmap (zero opaque card, preserves serif & ink-wash icons on HyperOS) -->
+    <ImageView
+        android:id="@+id/widget_canvas_image"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@android:color/transparent"
+        android:contentDescription="@string/widget_title"
+        android:scaleType="fitCenter" />
+
+    <!-- Two invisible asymmetric touch zones (strictly @RemoteView ImageView; plain <View> is disallowed in RemoteViews!) -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@android:color/transparent"
+        android:orientation="horizontal"
+        android:weightSum="100">
+
+        <ImageView
+            android:id="@+id/touch_zone_clock"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="60"
+            android:background="@android:color/transparent"
+            android:contentDescription="打开系统时钟与闹钟" />
+
+        <ImageView
+            android:id="@+id/touch_zone_weather"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="40"
+            android:background="@android:color/transparent"
+            android:contentDescription="打开千里烟波预览工坊并刷新天气" />
+    </LinearLayout>
+
+</FrameLayout>

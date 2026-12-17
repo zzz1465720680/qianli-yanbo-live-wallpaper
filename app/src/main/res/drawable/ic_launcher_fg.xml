@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Far misty celadon peak -->
+    <path
+        android:fillColor="#8DA8A1"
+        android:pathData="M14,68 Q34,36 52,54 Q70,30 94,68 L94,82 L14,82 Z" />
+    <!-- Mid mineral blue-green mountain -->
+    <path
+        android:fillColor="#3A635C"
+        android:pathData="M16,74 Q36,48 56,64 Q76,42 92,74 L92,86 L16,86 Z" />
+    <!-- Calm ink river wave -->
+    <path
+        android:fillColor="#244245"
+        android:pathData="M14,74 Q42,70 68,75 Q84,78 94,74 L94,90 L14,90 Z" />
+    <!-- Subtle vermilion sun / seal dot -->
+    <path
+        android:fillColor="#B24A3B"
+        android:pathData="M68,31 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0" />
+</vector>

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.QianliWallpaper" parent="Theme.Material3.Light.NoActionBar">
+        <item name="android:windowBackground">#F3EFE6</item>
+        <item name="android:statusBarColor">#F3EFE6</item>
+        <item name="android:navigationBarColor">#F3EFE6</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="colorPrimary">#4C756D</item>
+        <item name="colorOnPrimary">#F8F6F0</item>
+        <item name="colorSecondary">#B24A3B</item>
+        <item name="colorSurface">#F3EFE6</item>
+        <item name="colorOnSurface">#1E2B2E</item>
+    </style>
+</resources>
